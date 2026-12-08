@@ -62,7 +62,7 @@ class SeedreamImageGenerate:
                     "tooltip": "流式传输模式 - 启用后与max_images配合可生成多张图片"
                 }),
                 "base_url": ("STRING", {
-                    "default": "https://ark.cn-beijing.volces.com/api/v3"
+                    "default": "https://api-ai.xku.com/doubao/api/v3"
                 }),
                 "use_local_images": ("BOOLEAN", {
                     "default": True,
@@ -629,7 +629,7 @@ class SeedreamImageGenerateV2(SeedreamImageGenerate):
     Seedream image generation node using direct resolution input.
     """
     
-    DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+    DEFAULT_BASE_URL = "https://api-ai.xku.com/doubao/api/v3"
     MIN_TOTAL_PIXELS = 2560 * 1440
     MAX_TOTAL_PIXELS = 4096 * 4096
     MIN_ASPECT_RATIO = 1 / 16
