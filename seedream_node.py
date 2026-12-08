@@ -705,6 +705,7 @@ class SeedreamImageGenerateV2(SeedreamImageGenerate):
     Seedream image generation node using direct resolution input.
     """
     
+    DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
     MIN_TOTAL_PIXELS = 2560 * 1440
     MAX_TOTAL_PIXELS = 4096 * 4096
     MIN_ASPECT_RATIO = 1 / 16
@@ -765,7 +766,7 @@ class SeedreamImageGenerateV2(SeedreamImageGenerate):
                     "tooltip": "流式传输模式 - 启用后与max_images配合可生成多张图片"
                 }),
                 "base_url": ("STRING", {
-                    "default": "https://ark.cn-beijing.volces.com/api/v3"
+                    "default": cls.DEFAULT_BASE_URL
                 }),
                 "use_local_images": ("BOOLEAN", {
                     "default": True,
@@ -856,6 +857,9 @@ class SeedreamImageGenerateV2(SeedreamImageGenerate):
             watermark, stream, base_url, use_local_images, seed, enable_auto_retry,
             image1, image2, image3, image4, image5
         )
+
+class SeedreamImageGenerateV3(SeedreamImageGenerateV2):
+    DEFAULT_BASE_URL = "https://api-ai.xku.com/doubao/api/v3"
 
 class SeedreamImageGenerateWithWebSearch(SeedreamImageGenerate):
     """
@@ -1581,6 +1585,7 @@ class TOSUploadVideoURL:
 NODE_CLASS_MAPPINGS = {
     "SeedreamImageGenerate": SeedreamImageGenerate,
     "SeedreamImageGenerateV2": SeedreamImageGenerateV2,
+    "SeedreamImageGenerateV3": SeedreamImageGenerateV3,
     "SeedreamImageGenerateWithWebSearch": SeedreamImageGenerateWithWebSearch,
     "SeedanceVideoGenerate": SeedanceVideoGenerate,
     "TOSUploadVideoURL": TOSUploadVideoURL
@@ -1589,6 +1594,7 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "SeedreamImageGenerate": "Seedream Image Generate",
     "SeedreamImageGenerateV2": "Seedream Image Generate V2",
+    "SeedreamImageGenerateV3": "Seedream Image Generate V3",
     "SeedreamImageGenerateWithWebSearch": "Seedream Image Generate With Web Search",
     "SeedanceVideoGenerate": "Seedance Video Generate",
     "TOSUploadVideoURL": "TOS Upload Video URL"
