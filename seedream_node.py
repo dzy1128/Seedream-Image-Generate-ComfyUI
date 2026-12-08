@@ -21,7 +21,8 @@ class SeedreamImageGenerate:
     A ComfyUI node for generating images using Volcengine Seedream API
     """
     
-    API_KEY_ENV = "ARK_API_KEY"
+    API_KEY_ENV = "XKU_API_KEY"
+    FALLBACK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
     SEEDREAM_5_PRO_MODEL = "doubao-seedream-5-0-pro-260628"
     
     @classmethod
@@ -94,7 +95,6 @@ class SeedreamImageGenerate:
     CATEGORY = "image/generation"
     
     def __init__(self):
-        self.client = None
         self.max_retries = 3
         self.retry_delay = 1.0  # 秒
     
@@ -258,60 +258,62 @@ class SeedreamImageGenerate:
             placeholder = Image.new('RGB', (512, 512), color='black')
             return self.pil_to_tensor(placeholder)
     
-    def initialize_client(self, base_url):
-        """Initialize the Ark client"""
-        api_key = os.environ.get(self.API_KEY_ENV)
-        
+    def _request_images(self, base_url, key_env, generate_params):
+        api_key = os.environ.get(key_env)
         if not api_key:
-            raise ValueError(f"API Key is required. Please set {self.API_KEY_ENV} environment variable.")
-        
-        self.client = Ark(
-            base_url=base_url,
-            api_key=api_key.strip()
-        )
-    
+            raise ValueError(f"API Key is required. Please set {key_env} environment variable.")
+
+        options = {"max_retries": 0} if self.FALLBACK_BASE_URL else {}
+        with Ark(base_url=base_url, api_key=api_key.strip(), **options) as client:
+            response = client.images.generate(**generate_params)
+            if generate_params.get("stream"):
+                images = []
+                for event in response:
+                    event_type = getattr(event, "type", None)
+                    if event_type == "image_generation.partial_succeeded" and not getattr(event, "error", None):
+                        images.append(event)
+                    elif event_type is None:
+                        images.append(event)
+                    elif event_type == "image_generation.partial_failed":
+                        print(f"图片生成部分失败: {event.error}")
+            else:
+                images = getattr(response, "data", None) or []
+
+            if self.FALLBACK_BASE_URL:
+                field = generate_params["response_format"]
+                images = [img for img in images if getattr(img, field, None)]
+            else:
+                images = [img for img in images if getattr(img, "url", None) or getattr(img, "b64_json", None)]
+            if not images:
+                raise ValueError("API 未返回有效图片数据")
+            return images
+
     def generate_images(self, prompt, model, aspect_ratio, sequential_image_generation, 
                        max_images, response_format, watermark, stream, base_url, use_local_images, seed, enable_auto_retry,
                        image1=None, image2=None, image3=None, image4=None, image5=None):
         
-        # 根据用户设置决定是否使用重试机制
-        max_attempts = self.max_retries + 1 if enable_auto_retry else 1
-        
-        for retry_count in range(max_attempts):
+        max_retries = self.max_retries if enable_auto_retry else 0
+        retry_count = 0
+        if image1 is not None:
+            for retry_count in range(max_retries + 1):
+                validation_attempt = retry_count if enable_auto_retry else self.max_retries
+                valid, _ = self.validate_input_data(image1, validation_attempt)
+                if valid:
+                    break
+
+        # V1/V2 的生成重试由主备地址控制；其他节点沿用原有重试次数。
+        remaining_retries = 0 if self.FALLBACK_BASE_URL else max_retries - retry_count
+        for attempt in range(remaining_retries + 1):
             try:
-                # 使用智能验证机制验证输入数据（如果image1存在的话）
-                if image1 is not None:
-                    is_valid, error_type = self.validate_input_data(image1, retry_count)
-                    
-                    if not is_valid:
-                        if enable_auto_retry and retry_count < self.max_retries:
-                            # 如果启用重试且还有重试机会，继续下一次循环
-                            continue
-                        else:
-                            # 最终失败，让validate_input_data抛出异常
-                            self.validate_input_data(image1, retry_count)
-                
-                # 验证通过，继续执行
-                if retry_count > 0 and enable_auto_retry:
-                    print(f"✅ 重试成功！开始执行图像生成 (尝试 {retry_count + 1}/{max_attempts})")
-                    print("💡 提示：如果经常需要重试，建议在工作流中添加适当的延迟或确保上游节点完全执行后再触发此节点")
-                else:
-                    print(f"🚀 开始执行图像生成")
-                    
-                return self._execute_generation(prompt, model, aspect_ratio, sequential_image_generation, 
-                                              max_images, response_format, watermark, stream, base_url, use_local_images, seed, enable_auto_retry,
-                                              image1, image2, image3, image4, image5)
-                
+                return self._execute_generation(prompt, model, aspect_ratio, sequential_image_generation,
+                                                max_images, response_format, watermark, stream, base_url, use_local_images, seed, enable_auto_retry,
+                                                image1, image2, image3, image4, image5)
             except Exception as e:
-                if enable_auto_retry and retry_count < self.max_retries:
-                    print(f"执行失败 (尝试 {retry_count + 1}/{max_attempts}): {str(e)}")
-                    print(f"等待 {self.retry_delay} 秒后重试...")
-                    time.sleep(self.retry_delay)
-                    continue
-                else:
-                    # 最后一次重试也失败了，或者没有启用重试，抛出异常
-                    raise e
-    
+                if attempt == remaining_retries:
+                    raise
+                print(f"执行失败: {e}，等待 {self.retry_delay} 秒后重试...")
+                time.sleep(self.retry_delay)
+
     def _execute_generation(self, prompt, model, aspect_ratio, sequential_image_generation, 
                            max_images, response_format, watermark, stream, base_url, use_local_images, seed, enable_auto_retry,
                            image1=None, image2=None, image3=None, image4=None, image5=None):
@@ -326,9 +328,6 @@ class SeedreamImageGenerate:
                 # 使用模运算将大seed值映射到有效范围
                 normalized_seed = seed % 2147483647
                 print(f"原始seed值 {seed} 被标准化为 {normalized_seed}")
-            
-            # Initialize client
-            self.initialize_client(base_url)
             
             # Note: normalized_seed parameter is available for workflow tracking but not sent to the API
             # The Volcengine Seedream API doesn't currently support seed parameter
@@ -415,99 +414,23 @@ class SeedreamImageGenerate:
                 generate_params.update(extra_params)
                 print(f"   - 额外参数: {list(extra_params.keys())}")
             
-            images_response = self.client.images.generate(**generate_params)
-            
-            # 处理流式响应
-            all_image_data = []
-            event_count = 0  # 在外部初始化，用于错误报告
-            if effective_stream:
-                print(f"🌊 流式响应模式，正在收集所有图片...")
-                try:
-                    # 根据官方示例，流式响应返回的是event对象迭代器
-                    # event有type属性来区分不同的事件类型
-                    for event in images_response:
-                        event_count += 1
-                        
-                        # 跳过None事件
-                        if event is None:
-                            print(f"   📦 收到空event，跳过")
-                            continue
-                        
-                        print(f"   📦 收到第 {event_count} 个event, 类型: {type(event)}, event.type: {getattr(event, 'type', 'N/A')}")
-                        
-                        # 检查event类型
-                        if hasattr(event, 'type'):
-                            if event.type == "image_generation.partial_failed":
-                                # 部分生成失败
-                                error_msg = getattr(event, 'error', 'Unknown error')
-                                print(f"   ❌ 图片生成部分失败: {error_msg}")
-                                if hasattr(event, 'error') and event.error is not None:
-                                    if hasattr(event.error, 'code') and hasattr(event.error.code, 'equal'):
-                                        if event.error.code.equal("InternalServiceError"):
-                                            print(f"   🛑 内部服务错误，停止处理")
-                                            break
-                            
-                            elif event.type == "image_generation.partial_succeeded":
-                                # 部分生成成功 - 这是每张图片生成后的事件
-                                if hasattr(event, 'error') and event.error is None:
-                                    if hasattr(event, 'url') and event.url:
-                                        # 收集图片URL
-                                        all_image_data.append(event)
-                                        size_info = getattr(event, 'size', 'unknown')
-                                        url_preview = event.url[:60] + '...' if len(event.url) > 60 else event.url
-                                        print(f"   ✅ 收到第 {len(all_image_data)} 张图片成功: Size={size_info}, URL={url_preview}")
-                                    elif hasattr(event, 'b64_json') and event.b64_json:
-                                        # Base64格式
-                                        all_image_data.append(event)
-                                        print(f"   ✅ 收到第 {len(all_image_data)} 张图片成功 (Base64格式)")
-                            
-                            elif event.type == "image_generation.completed":
-                                # 所有图片生成完成
-                                print(f"   🎉 所有图片生成完成!")
-                                if hasattr(event, 'usage'):
-                                    print(f"   📊 使用统计: {event.usage}")
-                        else:
-                            print(f"   ⚠️ Event没有type属性，尝试作为图片数据处理")
-                            # 兼容旧格式：可能是直接的图片数据
-                            if hasattr(event, 'url') and event.url:
-                                all_image_data.append(event)
-                                print(f"   ✅ 直接收集event为图片: {len(all_image_data)}")
-                    
-                    print(f"📊 流式响应完成，共收到 {event_count} 个event，收集 {len(all_image_data)} 张有效图片")
-                except Exception as e:
-                    print(f"❌ 处理流式响应时出错: {type(e).__name__}: {e}")
-                    import traceback
-                    traceback.print_exc()
+            key_env = self.API_KEY_ENV
+            try:
+                all_image_data = self._request_images(base_url, key_env, generate_params)
+            except Exception as first_error:
+                if not self.FALLBACK_BASE_URL:
                     raise
-            else:
-                # 非流式响应，直接使用data
-                print(f"📦 非流式响应模式")
-                print(f"   响应类型: {type(images_response)}")
-                
-                if hasattr(images_response, 'data'):
-                    # 过滤有效图片数据
-                    for img_data in images_response.data:
-                        has_url = hasattr(img_data, 'url') and img_data.url is not None
-                        has_b64 = hasattr(img_data, 'b64_json') and img_data.b64_json is not None
-                        if has_url or has_b64:
-                            all_image_data.append(img_data)
-                    print(f"📊 非流式响应，返回 {len(all_image_data)} 张有效图片")
-                else:
-                    print(f"⚠️ 响应没有data属性")
-            
-            if not all_image_data:
-                error_detail = f"API未返回任何图片数据\n"
-                error_detail += f"  - stream模式: {effective_stream}\n"
-                if effective_stream:
-                    error_detail += f"  - 收到event数: {event_count}\n"
-                error_detail += f"  - 响应类型: {type(images_response)}\n"
-                error_detail += f"\n💡 可能的原因:\n"
-                error_detail += f"  1. API返回格式与预期不符\n"
-                error_detail += f"  2. 流式响应处理方式需要调整\n"
-                error_detail += f"  3. API参数配置问题\n"
-                error_detail += f"\n请查看上方的详细调试日志以确定具体原因"
-                raise ValueError(error_detail)
-            
+                first_failure = f"{base_url} ({key_env}): {first_error}"
+                base_url = self.FALLBACK_BASE_URL
+                key_env = "ARK_API_KEY"
+                try:
+                    all_image_data = self._request_images(base_url, key_env, generate_params)
+                except Exception as fallback_error:
+                    raise RuntimeError(
+                        f"首次生成失败: {first_failure}\n"
+                        f"备用生成失败: {base_url} ({key_env}): {fallback_error}"
+                    ) from fallback_error
+
             # Process generated images and collect information
             output_tensors = []
             result_info = []
@@ -643,7 +566,7 @@ class SeedreamImageGenerate:
                     "     4. 检查文件是否存在且可读",
                     ""
                 ])
-            elif "API Key" in error_msg:
+            elif "API Key" in error_msg and not self.FALLBACK_BASE_URL:
                 error_text_parts.extend([
                     "🚨 API配置问题:",
                     f"   • {self.API_KEY_ENV} 环境变量未设置或无效",
@@ -860,7 +783,7 @@ class SeedreamImageGenerateV2(SeedreamImageGenerate):
         )
 
 class SeedreamImageGenerateV3(SeedreamImageGenerateV2):
-    API_KEY_ENV = "XKU_API_KEY"
+    FALLBACK_BASE_URL = None
     DEFAULT_BASE_URL = "https://api-ai.xku.com/doubao/api/v3"
 
 class SeedreamImageGenerateWithWebSearch(SeedreamImageGenerate):
@@ -869,6 +792,9 @@ class SeedreamImageGenerateWithWebSearch(SeedreamImageGenerate):
     Model is fixed to doubao-seedream-5-0-260128 which supports web search tool.
     """
     
+    API_KEY_ENV = "ARK_API_KEY"
+    FALLBACK_BASE_URL = None
+
     @classmethod
     def INPUT_TYPES(cls):
         return {
