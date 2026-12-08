@@ -21,6 +21,7 @@ class SeedreamImageGenerate:
     A ComfyUI node for generating images using Volcengine Seedream API
     """
     
+    API_KEY_ENV = "ARK_API_KEY"
     SEEDREAM_5_PRO_MODEL = "doubao-seedream-5-0-pro-260628"
     
     @classmethod
@@ -259,10 +260,10 @@ class SeedreamImageGenerate:
     
     def initialize_client(self, base_url):
         """Initialize the Ark client"""
-        api_key = os.environ.get("ARK_API_KEY")
+        api_key = os.environ.get(self.API_KEY_ENV)
         
         if not api_key:
-            raise ValueError("API Key is required. Please set ARK_API_KEY environment variable.")
+            raise ValueError(f"API Key is required. Please set {self.API_KEY_ENV} environment variable.")
         
         self.client = Ark(
             base_url=base_url,
@@ -645,8 +646,8 @@ class SeedreamImageGenerate:
             elif "API Key" in error_msg:
                 error_text_parts.extend([
                     "🚨 API配置问题:",
-                    "   • ARK_API_KEY 环境变量未设置或无效",
-                    "   • 请设置环境变量: export ARK_API_KEY='your_api_key'",
+                    f"   • {self.API_KEY_ENV} 环境变量未设置或无效",
+                    f"   • 请设置环境变量: export {self.API_KEY_ENV}='your_api_key'",
                     "   • 确保API Key有效且有足够的配额",
                     ""
                 ])
@@ -859,6 +860,7 @@ class SeedreamImageGenerateV2(SeedreamImageGenerate):
         )
 
 class SeedreamImageGenerateV3(SeedreamImageGenerateV2):
+    API_KEY_ENV = "XKU_API_KEY"
     DEFAULT_BASE_URL = "https://api-ai.xku.com/doubao/api/v3"
 
 class SeedreamImageGenerateWithWebSearch(SeedreamImageGenerate):
